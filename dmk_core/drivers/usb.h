@@ -34,6 +34,12 @@ void usb_flush_batched_keys(void);
  */
 // Current physical/HT/One-Shot modifiers combined with MK weak modifiers.
 uint8_t usb_get_effective_modifiers(void);
+#ifdef DMK_CTRL_NAVIGATION
+// Press-time action only. Never stored in the keymap or EEPROM.
+#define DMK_CTRL_ARROW 0x11000000u
+uint32_t usb_ctrl_navigation_resolve(uint32_t key, uint8_t active_layer);
+void usb_process_ctrl_arrow(uint8_t key, bool pressed);
+#endif
 #ifdef HHKB_GRAVE_ESCAPE
 void usb_set_suppressed_modifiers(uint8_t mask);
 void usb_press_key_suppressed(uint8_t keycode, uint8_t mask);

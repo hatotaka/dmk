@@ -24,6 +24,38 @@
 static USB_HID_KeyboardReport_TypeDef current_report;
 static uint8_t s_real_mods = 0;
 static uint8_t s_weak_mods = 0;
+#ifdef DMK_CTRL_NAVIGATION
+#define CTRL_NAV_MODS (MOD_LCTRL | MOD_RCTRL)
+static uint8_t s_ctrl_arrows;
+
+static uint8_t ctrl_arrow_bit(uint8_t key) {
+    return key >= K_RGHT && key <= K_UP ? (uint8_t)(1u << (key - K_RGHT)) : 0;
+}
+
+uint32_t usb_ctrl_navigation_resolve(uint32_t key, uint8_t active_layer) {
+    uint8_t mods = usb_get_effective_modifiers();
+    if (active_layer != 0 || !mods || (mods & ~CTRL_NAV_MODS))
+        return key;
+
+    uint8_t arrow;
+    switch (key) {
+    case K_B: arrow = K_LEFT; break;
+    case K_F: arrow = K_RGHT; break;
+    case K_P: arrow = K_UP; break;
+    case K_N: arrow = K_DOWN; break;
+    default: return key;
+    }
+    // Leave an already-held ordinary shortcut and its modifiers intact.
+    for (unsigned i = 0; i < KEY_REPORT_SIZE; ++i) {
+        uint8_t held = current_report.Keycodes[i];
+        if (held && !(s_ctrl_arrows & ctrl_arrow_bit(held)))
+            return key;
+    }
+    return DMK_CTRL_ARROW | arrow;
+}
+
+static void cancel_ctrl_arrows(void);
+#endif
 #ifdef HHKB_GRAVE_ESCAPE
 static uint8_t s_suppressed_mods;
 #endif
@@ -66,6 +98,12 @@ void usb_flush_batched_keys(void) {
 }
 
 void usb_process_batched_key(uint16_t keycode, bool pressed) {
+#ifdef DMK_CTRL_NAVIGATION
+    if (s_ctrl_arrows && pressed) {
+        usb_process_key(keycode, true);
+        return;
+    }
+#endif
     // Keep modifier ordering and non-keyboard reports on the immediate path.
     if (keycode == 0 || keycode >= 0xe0) {
         usb_process_key(keycode, pressed);
@@ -85,6 +123,10 @@ void usb_process_batched_key(uint16_t keycode, bool pressed) {
 
 static bool sync_report_modifiers(void) {
     uint8_t combined = s_real_mods | s_weak_mods;
+#ifdef DMK_CTRL_NAVIGATION
+    if (s_ctrl_arrows)
+        combined &= ~CTRL_NAV_MODS;
+#endif
 #ifdef HHKB_GRAVE_ESCAPE
     combined &= ~s_suppressed_mods;
 #endif
@@ -149,6 +191,37 @@ static bool del_key_from_report(uint8_t keycode) {
     return false;
 }
 
+#ifdef DMK_CTRL_NAVIGATION
+void usb_process_ctrl_arrow(uint8_t key, bool pressed) {
+#ifdef MATRIX_REPORT_BATCH
+    usb_flush_batched_keys();
+#endif
+    uint8_t bit = ctrl_arrow_bit(key);
+    bool changed = false;
+    if (pressed) {
+        changed = add_key_to_report(key);
+        s_ctrl_arrows |= bit;
+    } else if (s_ctrl_arrows & bit) {
+        changed = del_key_from_report(key);
+        if (changed)
+            s_ctrl_arrows &= ~bit;
+    }
+    if (sync_report_modifiers() || changed)
+        USB_HID_SendReport(&current_report);
+}
+
+static void cancel_ctrl_arrows(void) {
+    // End held arrows before delivering a different Ctrl shortcut.
+    for (unsigned i = 0; i < KEY_REPORT_SIZE; ++i) {
+        if (s_ctrl_arrows & ctrl_arrow_bit(current_report.Keycodes[i])) {
+            current_report.Keycodes[i] = 0;
+            s_key_refs[i] = 0;
+        }
+    }
+    s_ctrl_arrows = 0;
+}
+#endif
+
 /**
  * @brief Initialize USB HID stack and clear initial keyboard report buffers.
  */
@@ -159,6 +232,9 @@ void usb_init(void) {
         s_real_refs[i] = s_weak_refs[i] = 0;
     s_real_mods = 0;
     s_weak_mods = 0;
+#ifdef DMK_CTRL_NAVIGATION
+    s_ctrl_arrows = 0;
+#endif
 #ifdef HHKB_GRAVE_ESCAPE
     s_suppressed_mods = 0;
 #endif
@@ -188,16 +264,23 @@ void usb_process_key(uint16_t keycode, bool pressed) {
     }
 
     bool report_changed = false;
+#ifdef DMK_CTRL_NAVIGATION
+    if (s_ctrl_arrows && pressed && keycode &&
+        keycode != HID_KEY_CONTROL_LEFT && keycode != HID_KEY_CONTROL_RIGHT) {
+        cancel_ctrl_arrows();
+        report_changed = true;
+    }
+#endif
 
     if (keycode >= 0xE0 && keycode <= 0xE7) {
         uint8_t mod_bit = (uint8_t)(1U << (keycode - 0xE0));
         update_mods(&s_real_mods, s_real_refs, mod_bit, pressed);
-        report_changed = sync_report_modifiers();
+        report_changed |= sync_report_modifiers();
     } else if (keycode != 0) {
-        report_changed = pressed ? add_key_to_report((uint8_t)keycode) : del_key_from_report((uint8_t)keycode);
+        report_changed |= pressed ? add_key_to_report((uint8_t)keycode) : del_key_from_report((uint8_t)keycode);
     }
 
-#ifdef HHKB_GRAVE_ESCAPE
+#if defined(HHKB_GRAVE_ESCAPE) || defined(DMK_CTRL_NAVIGATION)
     // Commit a newly selected suppression mask together with the key itself.
     report_changed |= sync_report_modifiers();
 #endif
@@ -230,6 +313,11 @@ void usb_process_key_with_modifiers(uint8_t mod_mask, uint8_t keycode, bool pres
 #ifdef MATRIX_REPORT_BATCH
     usb_flush_batched_keys();
 #endif
+#ifdef DMK_CTRL_NAVIGATION
+    bool arrows_cancelled = s_ctrl_arrows && pressed && (keycode || (mod_mask & ~CTRL_NAV_MODS));
+    if (arrows_cancelled)
+        cancel_ctrl_arrows();
+#endif
     update_mods(&s_weak_mods, s_weak_refs, mod_mask, pressed);
     bool mod_changed = sync_report_modifiers();
     bool key_changed = false;
@@ -237,6 +325,9 @@ void usb_process_key_with_modifiers(uint8_t mod_mask, uint8_t keycode, bool pres
         key_changed = pressed ? add_key_to_report(keycode) : del_key_from_report(keycode);
     }
 
+#ifdef DMK_CTRL_NAVIGATION
+    key_changed |= arrows_cancelled;
+#endif
     if (mod_changed || key_changed) {
         USB_HID_SendReport(&current_report);
     }

@@ -14,6 +14,9 @@
 #define HHKB_COMPACT_STORAGE 1
 #ifdef HHKB_HYBRID
 #define VIA_FIRMWARE_VERSION 4U
+#ifndef HHKB_JIS
+#define DMK_CTRL_NAVIGATION 1
+#endif
 #else
 #define VIA_FIRMWARE_VERSION 2U
 #endif

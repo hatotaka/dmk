@@ -522,6 +522,86 @@ static void test_6kro_slot_ownership(void) {
     for(unsigned i=0;i<6;i++)assert(s_last_sent_report.Keycodes[i]==0);
 }
 
+
+#ifdef DMK_CTRL_NAVIGATION
+static bool reported_key(uint8_t key) {
+    for (unsigned i = 0; i < sizeof(s_last_sent_report.Keycodes); ++i)
+        if (s_last_sent_report.Keycodes[i] == key)
+            return true;
+    return false;
+}
+
+static void test_ctrl_navigation(void) {
+    const uint8_t letters[] = {K_B, K_F, K_P, K_N};
+    const uint8_t arrows[] = {K_LEFT, K_RGHT, K_UP, K_DOWN};
+    usb_init();
+    layers_init();
+
+    for (unsigned i = 0; i < 4; ++i)
+        assert(usb_ctrl_navigation_resolve(letters[i], 0) == letters[i]);
+
+    usb_process_key(HID_KEY_CONTROL_LEFT, true);
+    for (unsigned i = 0; i < 4; ++i) {
+        uint32_t action = usb_ctrl_navigation_resolve(letters[i], layers_get_active());
+        assert(action == (DMK_CTRL_ARROW | arrows[i]));
+        usb_process_ctrl_arrow((uint8_t)action, true);
+        assert(s_last_sent_report.Modifier == 0 && reported_key(arrows[i]));
+        assert(!reported_key(letters[i]));
+        usb_process_ctrl_arrow((uint8_t)action, false);
+        assert(s_last_sent_report.Modifier == MOD_LCTRL && !reported_key(arrows[i]));
+    }
+
+    layers_set_default(2);
+    for (unsigned i = 0; i < 4; ++i)
+        assert(usb_ctrl_navigation_resolve(letters[i], layers_get_active()) == letters[i]);
+    usb_process_key(K_P, true);
+    assert(s_last_sent_report.Modifier == MOD_LCTRL && reported_key(K_P));
+    usb_process_key(K_P, false);
+    layers_set_default(0);
+    layers_on(1);
+    assert(usb_ctrl_navigation_resolve(K_P, layers_get_active()) == K_P);
+    layers_off(1);
+
+    // The stored press-time action remains an arrow if Ctrl or the layer changes.
+    uint32_t pressed = usb_ctrl_navigation_resolve(K_P, layers_get_active());
+    usb_process_ctrl_arrow((uint8_t)pressed, true);
+    layers_set_default(2);
+    usb_process_key(HID_KEY_CONTROL_LEFT, false);
+    assert(s_last_sent_report.Modifier == 0 && reported_key(K_UP));
+    usb_process_ctrl_arrow((uint8_t)pressed, false);
+    assert(s_last_sent_report.Modifier == 0 && !reported_key(K_UP));
+    layers_set_default(0);
+
+    usb_process_key(HID_KEY_CONTROL_RIGHT, true);
+    assert(usb_ctrl_navigation_resolve(K_B, 0) == (DMK_CTRL_ARROW | K_LEFT));
+    usb_process_ctrl_arrow(K_LEFT, true);
+    assert(usb_ctrl_navigation_resolve(K_N, 0) == (DMK_CTRL_ARROW | K_DOWN));
+    usb_process_ctrl_arrow(K_DOWN, true);
+    assert(!s_last_sent_report.Modifier && reported_key(K_LEFT) && reported_key(K_DOWN));
+    usb_process_ctrl_arrow(K_LEFT, false);
+    assert(!s_last_sent_report.Modifier && !reported_key(K_LEFT) && reported_key(K_DOWN));
+
+    // An ordinary Ctrl shortcut ends any held navigation arrows.
+#ifdef MATRIX_REPORT_BATCH
+    usb_process_batched_key(K_C, true);
+#else
+    usb_process_key(K_C, true);
+#endif
+    assert(s_last_sent_report.Modifier == MOD_RCTRL && reported_key(K_C) && !reported_key(K_DOWN));
+    usb_process_ctrl_arrow(K_DOWN, false);
+    assert(s_last_sent_report.Modifier == MOD_RCTRL && reported_key(K_C));
+    assert(usb_ctrl_navigation_resolve(K_F, 0) == K_F);
+    usb_process_key(K_C, false);
+
+    usb_process_key(HID_KEY_SHIFT_LEFT, true);
+    assert(usb_ctrl_navigation_resolve(K_F, 0) == K_F);
+    usb_process_key(HID_KEY_SHIFT_LEFT, false);
+    usb_process_key(HID_KEY_CONTROL_RIGHT, false);
+    assert(!s_last_sent_report.Modifier && !reported_key(K_C));
+    puts("  Ctrl navigation: four directions, two layers, modifier and release order passed");
+}
+#endif
+
 int main(void) {
     test_explicit_modifier_taps();
     test_unified_hold_tap_actions();
@@ -541,6 +621,9 @@ int main(void) {
     test_usb_hid_reports_and_zero_queue();
     test_shared_key_owners();
     test_6kro_slot_ownership();
+#ifdef DMK_CTRL_NAVIGATION
+    test_ctrl_navigation();
+#endif
 #ifdef MATRIX_REPORT_BATCH
     test_usb_matrix_batch();
 #endif

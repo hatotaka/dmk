@@ -67,6 +67,9 @@ uint32_t keyboard_resolve_pressed_key(uint8_t row, uint8_t col) {
     if (index < 0 || index >= NUM_KEYS)
         return 0;
     uint32_t key = layers_lookup_key_by_index(index);
+#ifdef DMK_CTRL_NAVIGATION
+    key = usb_ctrl_navigation_resolve(key, layers_get_active());
+#endif
     s_active_keys[index] = key;
     return key;
 }
@@ -185,6 +188,12 @@ static bool process_system_key(uint32_t key, bool pressed) {
  * @param pressed True for press, false for release.
  */
 static void process_matrix_action(uint8_t row, uint8_t col, uint32_t key, bool pressed, bool batched) {
+#ifdef DMK_CTRL_NAVIGATION
+    if ((key & 0xFFFFFF00u) == DMK_CTRL_ARROW) {
+        usb_process_ctrl_arrow((uint8_t)key, pressed);
+        return;
+    }
+#endif
 #ifdef MATRIX_REPORT_BATCH
     if (!batched || key >= 0xe0)
         usb_flush_batched_keys();
